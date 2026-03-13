@@ -1,0 +1,293 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Employee Attendance Sheet - Persistent</title>
+
+    <style>
+        body { font-family: Arial, sans-serif; background: #f4f4f4; padding: 20px; }
+        .container { background: white; padding: 20px; border-radius: 8px; max-width: 98%; margin: auto; box-shadow: 0 0 10px rgba(0,0,0,0.1); }
+        h1 { text-align: center; color: #0056b3; margin-bottom: 5px; }
+        h3 { text-align: center; margin-top: 0; color: #555; }
+        .controls { margin-bottom: 20px; background: #e9ecef; padding: 15px; border-radius: 5px; display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+        .controls select, .controls input { padding: 8px; border: 1px solid #ccc; border-radius: 4px; }
+        button { padding: 10px 15px; border: none; cursor: pointer; border-radius: 5px; font-weight: bold; transition: opacity 0.2s; }
+        button:hover { opacity: 0.8; }
+        
+        #updateBtn { background: #6c757d; color: white; }
+        #saveDataBtn { background: #6f42c1; color: white; } /* Purple for Save */
+        #addEmployeeBtn { background: #007bff; color: white; }
+        #removeLastEmployeeBtn { background: #dc3545; color: white; }
+        #exportExcelBtn { background: #28a745; color: white; }
+        #savePdfBtn { background: #17a2b8; color: white; }
+
+        table { width: 100%; border-collapse: collapse; margin-top: 10px; background: white; }
+        th, td { border: 1px solid #ddd; padding: 6px; text-align: center; font-size: 12px; }
+        thead { background: #007bff; color: white; }
+        .name-col { min-width: 160px; }
+        .name-col input { border: none; background: transparent; width: 100%; font-weight: bold; }
+        .status-cell { cursor: pointer; font-weight: bold; min-width: 25px; transition: 0.1s; }
+        
+        /* Status Colors */
+        .present { background: #c8e6c9 !important; }
+        .absent { background: #ffcdd2 !important; }
+        .weekoff { background: #e0e0e0 !important; }
+        .holiday { background: #ffe082 !important; }
+        
+        .summary-col { font-weight: bold; background: #f8f9fa; width: 30px; }
+        #logBox { margin-top: 20px; border: 1px solid #ccc; padding: 10px; height: 120px; overflow: auto; font-family: monospace; font-size: 11px; background: #fafafa; }
+    </style>
+</head>
+
+<body>
+
+<div class="container">
+    <h1>Attendance Sheet</h1>
+    <h3>Luft Automation & Robotics Pvt. Ltd.</h3>
+    <p id="userInfo" style="text-align:center; font-weight:bold; color: #333;"></p>
+
+    <div class="controls">
+        <label>Month:</label>
+        <select id="month"></select>
+        <label>Year:</label>
+        <input type="number" id="year" min="2000" max="2100">
+        <button id="updateBtn" onclick="setupTable()">Load View</button>
+        <button id="saveDataBtn" onclick="saveToLocalStorage()">💾 Save All Changes</button>
+    </div>
+
+    <div style="overflow-x: auto;">
+        <table id="attendanceTable">
+            <thead>
+                <tr>
+                    <th>S.No</th>
+                    <th class="name-col">Employee Name</th>
+                    </tr>
+            </thead>
+            <tbody></tbody>
+        </table>
+    </div>
+
+    <div style="margin-top: 20px; display: flex; gap: 10px; flex-wrap: wrap;">
+        <button id="addEmployeeBtn" onclick="addEmployee()">+ Add Employee</button>
+        <button id="removeLastEmployeeBtn" onclick="removeEmployee()">- Remove Last</button>
+        <button id="exportExcelBtn" onclick="exportTableToExcel()">Export Excel</button>
+        <button id="savePdfBtn" onclick="window.print()">Print PDF</button>
+    </div>
+
+    <h4>Modification Log</h4>
+    <div id="logBox"></div>
+</div>
+
+<script>
+    const MASTER_PASSWORD = "000";
+    let loggedUser = null;
+    let isAdmin = false;
+
+    const monthNames = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+    const monthSelect = document.getElementById("month");
+    const yearInput = document.getElementById("year");
+    const tableHead = document.querySelector("#attendanceTable thead tr");
+    const tableBody = document.querySelector("#attendanceTable tbody");
+    const logBox = document.getElementById("logBox");
+    const userInfo = document.getElementById("userInfo");
+
+    // Initialize Selectors
+    monthNames.forEach((m, i) => {
+        let op = document.createElement("option");
+        op.value = i;
+        op.textContent = m;
+        monthSelect.appendChild(op);
+    });
+
+    const now = new Date();
+    monthSelect.value = now.getMonth();
+    yearInput.value = now.getFullYear();
+
+    function login() {
+        let name = prompt("Enter Employee Name or Admin Password");
+        if (!name) return login();
+        name = name.trim();
+        if (name === MASTER_PASSWORD) {
+            isAdmin = true;
+            loggedUser = "Admin";
+            userInfo.innerText = "Logged in as ADMIN (Full Access)";
+        } else {
+            loggedUser = name;
+            userInfo.innerText = "Logged in as " + name + " (Self-Edit Only)";
+        }
+        addLog("System", "Login success for " + loggedUser);
+    }
+
+    // Load table data
+    function setupTable() {
+        const month = parseInt(monthSelect.value);
+        const year = parseInt(yearInput.value);
+        const daysInMonth = new Date(year, month + 1, 0).getDate();
+        const storageKey = `attendance_${year}_${month}`;
+
+        // Rebuild Headers
+        while (tableHead.children.length > 2) tableHead.removeChild(tableHead.lastChild);
+        for (let d = 1; d <= daysInMonth; d++) {
+            let th = document.createElement("th");
+            th.innerText = d;
+            tableHead.appendChild(th);
+        }
+        ["P", "A", "WO", "H"].forEach(h => {
+            let th = document.createElement("th");
+            th.innerText = h;
+            tableHead.appendChild(th);
+        });
+
+        tableBody.innerHTML = "";
+
+        // Get saved data or use defaults
+        let savedData = localStorage.getItem(storageKey);
+        let employeesData = savedData ? JSON.parse(savedData) : [
+            { name: "Rohit", statuses: [] },
+            { name: "Virat", statuses: [] },
+            { name: "Bumrah", statuses: [] },
+            { name: "Surya", statuses: [] }
+        ];
+
+        employeesData.forEach((emp, i) => {
+            tableBody.appendChild(createRow(emp.name, i + 1, daysInMonth, emp.statuses));
+        });
+        
+        addLog("System", `Loaded data for ${monthNames[month]} ${year}`);
+    }
+
+    function createRow(name, sno, days, savedStatuses) {
+        let tr = document.createElement("tr");
+        
+        let snoCell = document.createElement("td");
+        snoCell.textContent = sno;
+        tr.appendChild(snoCell);
+
+        let nameCell = document.createElement("td");
+        nameCell.className = "name-col";
+        let input = document.createElement("input");
+        input.value = name;
+        nameCell.appendChild(input);
+        tr.appendChild(nameCell);
+
+        for (let d = 1; d <= days; d++) {
+            let td = document.createElement("td");
+            let status = savedStatuses && savedStatuses[d-1] ? savedStatuses[d-1] : "-";
+            td.textContent = status;
+            td.className = "status-cell " + getStatusClass(status);
+            
+            td.onclick = function() {
+                if (!isAdmin && input.value.toLowerCase() !== loggedUser.toLowerCase()) {
+                    alert("You can only edit your own row.");
+                    return;
+                }
+                cycleStatus(td, input.value, d);
+            };
+            tr.appendChild(td);
+        }
+
+        ["P", "A", "WO", "H"].forEach(() => {
+            let td = document.createElement("td");
+            td.className = "summary-col";
+            td.textContent = "0";
+            tr.appendChild(td);
+        });
+
+        updateSummary(tr);
+        return tr;
+    }
+
+    function getStatusClass(status) {
+        if (status === "P") return "present";
+        if (status === "A") return "absent";
+        if (status === "WO") return "weekoff";
+        if (status === "H") return "holiday";
+        return "";
+    }
+
+    function cycleStatus(cell, empName, day) {
+        let old = cell.textContent;
+        let status;
+        switch (old) {
+            case "-": status = "P"; break;
+            case "P": status = "A"; break;
+            case "A": status = "WO"; break;
+            case "WO": status = "H"; break;
+            default: status = "-";
+        }
+        cell.textContent = status;
+        cell.className = "status-cell " + getStatusClass(status);
+        updateSummary(cell.parentElement);
+        addLog(loggedUser, `${empName}: Day ${day} changed ${old} -> ${status}`);
+    }
+
+    function updateSummary(row) {
+        let totals = { P: 0, A: 0, WO: 0, H: 0 };
+        row.querySelectorAll(".status-cell").forEach(c => {
+            if (totals[c.textContent] !== undefined) totals[c.textContent]++;
+        });
+        let summaryCells = row.querySelectorAll(".summary-col");
+        summaryCells[0].textContent = totals.P;
+        summaryCells[1].textContent = totals.A;
+        summaryCells[2].textContent = totals.WO;
+        summaryCells[3].textContent = totals.H;
+    }
+
+    // --- SAVE TO LOCALSTORAGE ---
+    function saveToLocalStorage() {
+        const month = monthSelect.value;
+        const year = yearInput.value;
+        const storageKey = `attendance_${year}_${month}`;
+
+        const rows = tableBody.querySelectorAll("tr");
+        const dataToSave = [];
+
+        rows.forEach(row => {
+            const name = row.querySelector(".name-col input").value;
+            const statuses = Array.from(row.querySelectorAll(".status-cell")).map(td => td.textContent);
+            dataToSave.push({ name, statuses });
+        });
+
+        localStorage.setItem(storageKey, JSON.stringify(dataToSave));
+        alert("✅ Success! Attendance data for " + monthNames[month] + " has been saved to this browser.");
+        addLog("System", "Manual save triggered.");
+    }
+
+    function addEmployee() {
+        if (!isAdmin) return alert("Admin only");
+        const days = new Date(yearInput.value, parseInt(monthSelect.value) + 1, 0).getDate();
+        tableBody.appendChild(createRow("", tableBody.children.length + 1, days, []));
+    }
+
+    function removeEmployee() {
+        if (!isAdmin) return alert("Admin only");
+        if (tableBody.lastChild && confirm("Are you sure you want to remove the last employee?")) {
+            tableBody.removeChild(tableBody.lastChild);
+        }
+    }
+
+    function addLog(user, text) {
+        let time = new Date().toLocaleTimeString();
+        let div = document.createElement("div");
+        div.innerText = `[${time}] ${user}: ${text}`;
+        logBox.prepend(div);
+    }
+
+    function exportTableToExcel() {
+        let table = document.getElementById("attendanceTable");
+        let html = table.outerHTML;
+        let url = 'data:application/vnd.ms-excel,' + encodeURIComponent(html);
+        let link = document.createElement("a");
+        link.href = url;
+        link.download = `Attendance_${monthNames[monthSelect.value]}_${yearInput.value}.xls`;
+        link.click();
+    }
+
+    // Run on Startup
+    setupTable();
+    login();
+</script>
+
+</body>
+</html>
